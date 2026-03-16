@@ -355,6 +355,35 @@ func ParseDepositLogs(requests *[][]byte, logs []*types.Log, config *params.Chai
 	return nil
 }
 
+// ApplyTransactionWithResult is like ApplyTransaction but also returns the ExecutionResult,
+// which contains revert data and return values. Used by eth_callBundle.
+func ApplyTransactionWithResult(config *params.ChainConfig, bc ChainContext, author *common.Address, gp *GasPool, statedb *state.StateDB, header *types.Header, tx *types.Transaction, usedGas *uint64, cfg vm.Config) (*types.Receipt, *ExecutionResult, error) {
+	msg, err := TransactionToMessage(tx, types.MakeSigner(config, header.Number, header.Time), header.BaseFee)
+	if err != nil {
+		return nil, nil, err
+	}
+	blockContext := NewEVMBlockContext(header, bc, author)
+	vmenv := vm.NewEVM(blockContext, statedb, config, cfg)
+	vmenv.SetTxContext(NewEVMTxContext(msg))
+
+	result, err := ApplyMessage(vmenv, msg, gp)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	var root []byte
+	if config.IsByzantium(header.Number) {
+		statedb.Finalise(true)
+	} else {
+		root = statedb.IntermediateRoot(config.IsEIP158(header.Number)).Bytes()
+	}
+
+	*usedGas += result.UsedGas
+	receipt := MakeReceipt(vmenv, result, statedb, header.Number, header.Hash(), header.Time, tx, *usedGas, root)
+
+	return receipt, result, nil
+}
+
 func onSystemCallStart(tracer *tracing.Hooks, ctx *tracing.VMContext) {
 	if tracer.OnSystemCallStartV2 != nil {
 		tracer.OnSystemCallStartV2(ctx)
